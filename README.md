@@ -403,7 +403,7 @@ use `none` with `COOKIE_SECURE=true`. The server refuses to start when
 - Implement MFA (2FA with OTP)
 - Extend rate limiting and brute-force protection to every auth endpoint
 - Persistent audit records using the unused `AuditLog` model
-- API documentation with Swagger
+- API documentation with Swagger (deferred to a future iteration)
 
 ## 🤝 Contributing
 
