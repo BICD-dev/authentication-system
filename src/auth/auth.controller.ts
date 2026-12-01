@@ -8,6 +8,7 @@ import { AppError } from "../utils/middleware/errorHandler";
 import { Env } from "../config/env";
 import { clearAuthCookies, getCookie, setAuthCookies, setCsrfCookie } from "../utils/cookies";
 import { SessionMetadata } from "../session/session.service";
+import { AuditAction, AuditService } from "../audit/audit.service";
 
 function getSessionMetadata(req: Request): SessionMetadata {
     return {
@@ -18,6 +19,7 @@ function getSessionMetadata(req: Request): SessionMetadata {
 
 export class AuthController {
     private readonly authService: AuthenticationService;
+    private readonly auditService = new AuditService();
 
     constructor(){
         this.authService = new AuthenticationService()
@@ -42,6 +44,12 @@ export class AuthController {
         try {
             const data = req.body;
             const result = await this.authService.createAccountWithEmailPassword(data);
+            await this.auditService.record({
+                action: AuditAction.USER_REGISTERED,
+                actorUserId: result.id,
+                targetUserId: result.id,
+                req,
+            });
             const resObj = ResponseDto.success(
                 HttpStatus.CREATED,
                 SuccessMessages.REGISTRATION_SUCCESSFUL,
@@ -60,6 +68,11 @@ export class AuthController {
                 data,
                 getSessionMetadata(req)
             );
+            await this.auditService.record({
+                action: AuditAction.USER_LOGGED_IN,
+                actorUserId: result.user.id,
+                req,
+            });
             setAuthCookies(res, {
                 accessToken: result.accessToken,
                 refreshToken: result.refreshToken,
@@ -76,6 +89,14 @@ export class AuthController {
             );
             return res.status(HttpStatus.OK).json(resObj);
         } catch (error) {
+            const email = typeof req.body?.email === "string"
+                ? req.body.email.trim().toLowerCase()
+                : null;
+            await this.auditService.record({
+                action: AuditAction.USER_LOGIN_FAILED,
+                metadata: email ? { email } : undefined,
+                req,
+            });
             next(error)
         }
     }
@@ -136,9 +157,15 @@ export class AuthController {
     logout:RequestHandler = async (req:Request, res:Response, next:NextFunction)=>{
         try {
             const refreshToken = getCookie(req, Env.REFRESH_TOKEN_COOKIE_NAME);
-            if (refreshToken) {
-                await this.authService.logout(refreshToken);
-            }
+            const userId = refreshToken
+                ? await this.authService.logout(refreshToken)
+                : null;
+            await this.auditService.record({
+                action: AuditAction.USER_LOGGED_OUT,
+                actorUserId: userId,
+                metadata: { viaRefreshCookie: Boolean(refreshToken) },
+                req,
+            });
 
             clearAuthCookies(res);
             const resObj = ResponseDto.success(
@@ -154,6 +181,13 @@ export class AuthController {
     forgotPassword:RequestHandler = async (req:Request, res:Response, next:NextFunction)=>{
         try {
             await this.authService.requestPasswordReset(req.body);
+            await this.auditService.record({
+                action: AuditAction.PASSWORD_RESET_REQUESTED,
+                metadata: typeof req.body?.email === "string"
+                    ? { email: req.body.email.trim().toLowerCase() }
+                    : undefined,
+                req,
+            });
             const resObj = ResponseDto.success(
                 HttpStatus.OK,
                 SuccessMessages.PASSWORD_RESET_REQUESTED
@@ -167,6 +201,10 @@ export class AuthController {
     resetPassword:RequestHandler = async (req:Request, res:Response, next:NextFunction)=>{
         try {
             await this.authService.resetPassword(req.body);
+            await this.auditService.record({
+                action: AuditAction.PASSWORD_RESET_COMPLETED,
+                req,
+            });
             const resObj = ResponseDto.success(
                 HttpStatus.OK,
                 SuccessMessages.PASSWORD_RESET_SUCCESSFUL
@@ -181,6 +219,13 @@ export class AuthController {
         try {
             const data = req.body;
             const result = await this.authService.verifyEmailOtp(data);
+            await this.auditService.record({
+                action: AuditAction.EMAIL_VERIFIED,
+                metadata: typeof data?.email === "string"
+                    ? { email: data.email.trim().toLowerCase() }
+                    : undefined,
+                req,
+            });
             const resObj = ResponseDto.success(
                 HttpStatus.OK,
                 SuccessMessages.EMAIL_VERIFICATION_SUCCESSFUL,

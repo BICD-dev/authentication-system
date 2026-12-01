@@ -28,6 +28,8 @@ The goal is to build a **robust, scalable, and extensible auth system** that can
 - Provider-based email delivery (Gmail / Brevo) with a reused transporter
 - Cache abstraction (memory / Redis)
 - Structured request logging and centralized error logging
+- Persistent audit records for security-relevant actions
+- One shared session-issuance path for password login and future OAuth
 
 ### In progress / planned
 
@@ -137,6 +139,21 @@ The build emits CommonJS, so no ESM loader is needed. With
 and `REDIS_URL` to share OTPs and rate-limit counters across instances. The
 cache connection is opened and closed by `CacheFactory` during startup and
 graceful shutdown.
+
+## ✅ Tests
+
+Tests use Node's built-in `node:test` runner — no Jest or Vitest dependency.
+Each test file gets an isolated temporary SQLite database, so no test touches
+`dev.db`. The script builds `src/` to `dist/` first, then runs the tests:
+
+```bash
+npm test
+```
+
+Coverage includes OTP hashing/attempt limits/expiry, refresh rotation and
+reuse detection, the shared `issueSession` path, audit records, and the HTTP
+flows for signup, login, profile, refresh, logout, password reset, OTP
+verification, CORS/CSRF, and rate limiting.
 
 ## ✉️ Email delivery and event bus
 
@@ -322,6 +339,27 @@ stored in the configured cache provider via `SharedRateLimitStore`: with
 `CACHE_PROVIDER=redis` they are shared across instances; with `memory` they are
 local to a single process. Each limiter uses its own `storeName` prefix.
 
+### Session issuance and audit records
+
+`AuthSessionService.issueSession(user, metadata)` is the single place that
+creates a refresh session, signs the access token, and maps the user to a safe
+response. Password login uses it now; OAuth callbacks will use the same method
+so token claims and session behavior cannot drift between strategies. Refresh
+uses `buildSessionResult(user, rotatedRefreshToken)` to reuse an already-rotated
+token without creating a second session.
+
+Security-relevant actions are written to the existing `AuditLog` table through
+`AuditService`:
+
+- signup, login success/failure, logout
+- password-reset request and completion, email verification
+- refresh-token reuse detection
+
+Each record stores the actor/target user when known, the action, `ipAddress`,
+`userAgent`, and JSON metadata. **Metadata never contains tokens, passwords, or
+OTPs.** Audit writes are best-effort: a failed write is logged but does not
+break the auth flow. There is not yet an endpoint to read audit records.
+
 ### Browser clients: CORS, cookies, and CSRF
 
 For a browser frontend:
@@ -390,6 +428,8 @@ use `none` with `COOKIE_SECURE=true`. The server refuses to start when
   `429` in the standard error envelope, with counters shared through the cache
   provider
 - Forgot-password responses do not reveal whether an email is registered
+- Soft-deleted accounts are rejected at login with the same generic credential
+  error, so the response does not reveal account state
 - Emails are normalized before storage and lookup
 - Sensitive data stored in environment variables
 - Input validation to prevent injection attacks
@@ -402,7 +442,9 @@ use `none` with `COOKIE_SECURE=true`. The server refuses to start when
 - Add OAuth providers (Google, GitHub)
 - Implement MFA (2FA with OTP)
 - Extend rate limiting and brute-force protection to every auth endpoint
-- Persistent audit records using the unused `AuditLog` model
+- Repository-level soft-delete filtering (postponed; checks currently live in
+  the service layer)
+- RBAC wiring into token claims and route guards (deferred to the admin section)
 - API documentation with Swagger (deferred to a future iteration)
 
 ## 🤝 Contributing

@@ -2,7 +2,6 @@ import { createHash, randomBytes } from "crypto";
 import { UserRepository } from "../repositories/user.repository";
 import { MagicLinkRepository } from "../repositories/magic-link.repository";
 import { BcryptService } from "../utils/bcrypt/bcrypt.service";
-import { JwtService } from "../utils/jwt/jwt.service";
 import { OTPService } from "../utils/otp.service";
 import { AppError } from "../utils/middleware/errorHandler";
 import { validateDto } from "../utils/validate.dto";
@@ -18,32 +17,30 @@ import { EventsService } from "../events/events.service";
 import { VerifyEmailOtpDto } from "./dto/verifyEmailOtp.dto";
 import { Env } from "../config/env";
 import { SessionMetadata, SessionService } from "../session/session.service";
-import { MagicLinkType, UserStatus, type User } from "../generated/prisma/client";
-import { toUserResponse, UserResponse } from "../dtos/user-response.dto";
-// move this to an interface folder
-interface AuthSessionResult {
-    user: UserResponse,
-    accessToken: string,
-    refreshToken: string,
-}
+import {
+    AuthSessionService,
+    type AuthSessionResult,
+} from "../session/auth-session.service";
+import { MagicLinkType, UserStatus } from "../generated/prisma/client";
+import { toUserResponse, type UserResponse } from "../dtos/user-response.dto";
 
 export class AuthenticationService implements IAuthService {
 
     private readonly userRepository: UserRepository
     private readonly magicLinkRepository: MagicLinkRepository
     private readonly bcryptService: BcryptService
-    private readonly jwtService: JwtService
     private readonly eventsService: EventsService
     private readonly otpService: OTPService
     private readonly sessionService: SessionService
+    private readonly authSessionService: AuthSessionService
     constructor() {
         this.userRepository = new UserRepository()
         this.magicLinkRepository = new MagicLinkRepository()
         this.bcryptService = new BcryptService()
-        this.jwtService = new JwtService(Env.JWT_SECRET, Env.JWT_EXPIRES_IN)
         this.eventsService = new EventsService()
         this.otpService = new OTPService()
         this.sessionService = new SessionService()
+        this.authSessionService = new AuthSessionService()
     }
 
     async createAccountWithEmailPassword(data: CreateAccountDto): Promise<any> {
@@ -85,7 +82,7 @@ export class AuthenticationService implements IAuthService {
         const { email, password } = validate;
         // check that user's email or phone exists
         const userExists = await this.userRepository.findByEmail(email);
-        if (!userExists) {
+        if (!userExists || userExists.deletedAt) {
             throw new AppError(401, "Incorrect user credentials { Email or Password )");
         }
         if (!userExists.password) {
@@ -109,17 +106,18 @@ export class AuthenticationService implements IAuthService {
             throw new AppError(403, "User's account not activated, verify your email to activate your account")
         }
 
-        // issue an access token and a refresh-token session
-        const session = await this.createSessionForUser(userExists, metadata)
-        // update user's last login and emit event to trigger the sending of the login notification email
-        // await this.userRepository.updateLastLogin(userExists.id);
+        // Access token + refresh session are issued in one place so future
+        // strategies (OAuth) cannot drift from the password flow.
+        const session = await this.authSessionService.issueSession(
+            userExists,
+            metadata
+        );
         if (userExists.email) {
             this.eventsService.emitUserLoggedIn({
                 email: userExists.email,
                 firstName: userExists.firstName,
             })
         }
-        // ill specify the specific details to return later, for now im doing it in the controller...
         return session
     }
 
@@ -132,11 +130,10 @@ export class AuthenticationService implements IAuthService {
             throw new AppError(401, "This account is not active")
         }
 
-        return {
-            user: toUserResponse(user),
-            accessToken: this.generateAccessToken(user),
-            refreshToken: rotated.refreshToken,
-        }
+        return this.authSessionService.buildSessionResult(
+            user,
+            rotated.refreshToken
+        );
     }
 
     async getProfile(userId: string): Promise<UserResponse> {
@@ -153,8 +150,10 @@ export class AuthenticationService implements IAuthService {
         return toUserResponse(user);
     }
 
-    async logout(rawRefreshToken: string): Promise<void> {
+    async logout(rawRefreshToken: string): Promise<string | null> {
+        const session = await this.sessionService.findActiveSession(rawRefreshToken);
         await this.sessionService.revokeSession(rawRefreshToken);
+        return session?.userId ?? null;
     }
 
     async requestPasswordReset(data: ForgotPasswordDto): Promise<void> {
@@ -285,24 +284,6 @@ export class AuthenticationService implements IAuthService {
             firstName: user.firstName,
             email: user.email,
         });
-    }
-
-    private async createSessionForUser(user: User, metadata?: SessionMetadata): Promise<AuthSessionResult> {
-        const { refreshToken } = await this.sessionService.createSession(user.id, metadata)
-
-        return {
-            user: toUserResponse(user),
-            accessToken: this.generateAccessToken(user),
-            refreshToken,
-        }
-    }
-
-    private generateAccessToken(user: User): string {
-        return this.jwtService.generateToken({
-            id: user.id,
-            email: user.email,
-            role: "user" // add role to db later
-        })
     }
 
     private generateResetToken(): string {

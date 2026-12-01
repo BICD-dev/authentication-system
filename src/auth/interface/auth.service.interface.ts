@@ -13,7 +13,7 @@ export interface IAuthService {
     loginWithPassword(data:LoginWithPasswordDto):Promise<any>
     refreshSession(rawRefreshToken:string):Promise<any>
     getProfile(userId:string):Promise<any>
-    logout(rawRefreshToken:string):Promise<void>
+    logout(rawRefreshToken:string):Promise<string | null>
     requestPasswordReset(data:ForgotPasswordDto):Promise<void>
     resetPassword(data:ResetPasswordDto):Promise<void>
 }

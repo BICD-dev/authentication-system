@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "crypto";
+import { AuditAction, AuditService } from "../audit/audit.service";
 import { Env } from "../config/env";
 import type { Prisma, Session } from "../generated/prisma/client";
 import { SessionRepository } from "../repositories/session.repository";
@@ -18,6 +19,7 @@ export interface IssuedSession {
 export class SessionService {
 
 	private readonly sessionRepository: SessionRepository;
+	private readonly auditService = new AuditService();
 
 	constructor() {
 		this.sessionRepository = new SessionRepository();
@@ -60,6 +62,11 @@ export class SessionService {
 		}
 
 		if (session.revokedAt) {
+			await this.auditService.record({
+				action: AuditAction.REFRESH_TOKEN_REUSE_DETECTED,
+				targetUserId: session.userId,
+				metadata: { reason: "revoked_token_presented" },
+			});
 			await this.revokeAllSessionsForUser(session.userId);
 			throw new AppError(
 				401,
@@ -77,6 +84,11 @@ export class SessionService {
 		const revoked = await this.sessionRepository.revoke(session.id);
 
 		if (!revoked) {
+			await this.auditService.record({
+				action: AuditAction.REFRESH_TOKEN_REUSE_DETECTED,
+				targetUserId: session.userId,
+				metadata: { reason: "concurrent_refresh" },
+			});
 			await this.revokeAllSessionsForUser(session.userId);
 			throw new AppError(
 				401,
